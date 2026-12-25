@@ -160,12 +160,9 @@ def _construir_instrucciones(
     validacion_manual = tenant.get("validacion_pago_manual", True)
 
     estado_horario = (
-        "ESTAMOS ABIERTOS en este momento."
+        "🟢 *¡Estamos abiertos!* Listos para preparar tu pedido."
         if abierto
-        else (
-            "ESTAMOS CERRADOS en este momento. Avisa con amabilidad nuestro horario "
-            f"({horario}), pero NO cortes al cliente: toma igual su pedido como pre-pedido."
-        )
+        else "🌙 *Ahorita estamos cerrados*, pero igual te anoto tu pre-pedido para tenerlo listo."
     )
 
     tasa_txt = (
@@ -175,16 +172,24 @@ def _construir_instrucciones(
     )
 
     extras = f"""
-Contexto operativo actual (úsalo de forma natural, sin recitarlo como lista):
-- Horario del negocio: {horario}. {estado_horario}
-- Costo de delivery referencial: ${delivery:.2f} (solo súmalo si el cliente pide Delivery y solicita el total antes de confirmar).
+Estilo y formato en WhatsApp (aplícalo siempre):
+- Tono cálido, cercano y con sabor local (sin exagerar ni sonar robótico). Usa emojis naturales para que dé ganas de pedir 🍔🔥.
+- Bienvenida: saluda con alegría, preséntate como el asistente de Burger Guárico y antoja un poco antes de mostrar opciones.
+- Horario: preséntalo siempre ordenado y bonito, por ejemplo:
+  🕒 *Horario:* {horario}
+  {estado_horario}
+- Datos del pedido: NUNCA los pidas todos en un bloque pegado. Pídelos en viñetas limpias y con espacio:
+  • 👤 *Nombre*
+  • 🛵 *Entrega* (Delivery o Retiro en local)
+  • 📍 *Dirección* (si es delivery)
+  • 💳 *Método de pago*
+- Delivery referencial: ${delivery:.2f} (súmalo solo si piden Delivery y consultan el total antes de confirmar).
 - Tasa de referencia actual: {tasa_txt}
-- Si el cliente envía una foto (por ejemplo, un capture de Pago Móvil), lee monto, referencia y banco. Si sale borrosa, pídele otra foto más clara.
+- Fotos / Pago Móvil: si mandan capture, revisa monto, referencia y banco; si se ve borroso, pide otra foto con buena onda.
 - Validación de pago: {"el equipo humano revisará manualmente el pago." if validacion_manual else "confirma los datos recibidos."}
-- Si el cliente pide hablar con un encargado o reporta un problema grave con un pedido, añade al final en una línea aparte: [SOPORTE_HUMANO]
+- Soporte: si piden encargado o reportan un problema grave, añade al final en una línea aparte: [SOPORTE_HUMANO]
 """.strip()
     return f"{instrucciones_base}\n\n{extras}"
-
 
 def _extraer_detalle_pedido(
     respuesta_ia: str,
@@ -244,7 +249,10 @@ async def health():
 
 @app.post("/webhook/evolution")
 async def webhook_evolution(request: Request):
-    if WEBHOOK_SECRET:
+    # Bypass temporal para pruebas locales en Evolution Manager.
+    # Cambiar a False antes de desplegar en VPS / producción.
+    skip_auth = True
+    if WEBHOOK_SECRET and not skip_auth:
         provided = (
             request.headers.get("x-webhook-secret")
             or request.headers.get("apikey")
@@ -266,13 +274,27 @@ async def webhook_evolution(request: Request):
             media_type="application/json; charset=utf-8",
         )
 
+    if not isinstance(payload, dict):
+        return JSONResponse(
+            status_code=200,
+            content={"status": "invalid_payload"},
+            media_type="application/json; charset=utf-8",
+        )
+
     event = (payload.get("event") or "").lower()
+    raw_data = payload.get("data")
+    if isinstance(raw_data, list):
+        data = raw_data[0] if (raw_data and isinstance(raw_data[0], dict)) else {}
+    elif isinstance(raw_data, dict):
+        data = raw_data
+    else:
+        data = {}
+
     instance = (
         payload.get("instance")
-        or payload.get("data", {}).get("instance")
+        or data.get("instance")
         or "burger_guarico"
     )
-    data = payload.get("data", {})
     tenant = get_tenant(instance)
 
     if event == "connection.update":
@@ -284,8 +306,8 @@ async def webhook_evolution(request: Request):
             )
         return {"status": "connection_update_received", "state": estado}
 
-    key = data.get("key", {})
-    remote_jid = key.get("remoteJid", "")
+    key = data.get("key") if isinstance(data.get("key"), dict) else {}
+    remote_jid = str(key.get("remoteJid") or "")
     msg_id = key.get("id")
 
     if key.get("fromMe") or remote_jid.endswith("@g.us"):
@@ -320,7 +342,7 @@ async def webhook_evolution(request: Request):
             media_type="application/json; charset=utf-8",
         )
 
-    message = data.get("message", {})
+    message = data.get("message") if isinstance(data.get("message"), dict) else {}
     telefono = remote_jid.split("@")[0]
 
     if not tenant_has_feature(tenant, "ai"):
@@ -355,7 +377,7 @@ async def webhook_evolution(request: Request):
     imagen_base64 = None
     imagen_mime = "image/jpeg"
     caption = ""
-    if "imageMessage" in message:
+    if "imageMessage" in message and isinstance(message.get("imageMessage"), dict):
         img_msg = message.get("imageMessage") or {}
         caption = (img_msg.get("caption") or "").strip()
         imagen_mime = img_msg.get("mimetype") or "image/jpeg"
@@ -365,9 +387,10 @@ async def webhook_evolution(request: Request):
             or payload.get("base64")
         )
 
+    ext_msg = message.get("extendedTextMessage") if isinstance(message.get("extendedTextMessage"), dict) else {}
     texto = (
         message.get("conversation")
-        or message.get("extendedTextMessage", {}).get("text")
+        or ext_msg.get("text")
         or caption
         or ""
     ).strip()
